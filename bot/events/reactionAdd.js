@@ -1,90 +1,30 @@
 const {
-  getGuildConfig,
-  getActiveSession,
-  getSessionEventByMessageId,
   triggerSessionEvent,
   getSessionPlayers,
   updateMarkedCells,
 } = require('../../server/db/database');
-
-const SERVER_URL = `http://localhost:${process.env.PORT || 3001}`;
-
-/**
- * Notify the server process via HTTP so it can emit Socket.io events
- */
-async function notifyServer(path, body) {
-  try {
-    await fetch(`${SERVER_URL}${path}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-  } catch (err) {
-    console.warn('[Bot] Could not notify server:', err.message);
-  }
-}
+const { assignRole } = require('../../server/services/discordRoles');
+const { notifyServer } = require('../utils/bridge');
+const { NO_MENTIONS } = require('../utils/eventChannel');
+const { getReactionContext } = require('../utils/reactionContext');
 
 module.exports = {
   name: 'messageReactionAdd',
   once: false,
 
   async execute(reaction, user) {
-    // Ignore bot reactions
-    if (user.bot) return;
-
-    // Fetch partial reaction/message if needed
-    if (reaction.partial) {
-      try {
-        await reaction.fetch();
-      } catch (err) {
-        console.error('[Bot] Failed to fetch reaction:', err);
-        return;
-      }
-    }
-    if (reaction.message.partial) {
-      try {
-        await reaction.message.fetch();
-      } catch (err) {
-        console.error('[Bot] Failed to fetch message:', err);
-        return;
-      }
-    }
-
-    const guildId = reaction.message.guildId;
-    if (!guildId) return;
-
-    const config = getGuildConfig(guildId);
-    if (!config) return;
-
-    // Only process reactions in the event channel
-    if (reaction.message.channelId !== config.event_channel_id) return;
-
-    // Check if user has the bingo leader role
-    const guild = reaction.message.guild;
-    const member = await guild.members.fetch(user.id);
-    if (!member.roles.cache.has(config.bingo_leader_role_id) && !member.permissions.has('ManageGuild')) {
-      return;
-    }
-
-    // Check for active session
-    const session = getActiveSession(guildId);
-    if (!session) return;
-
-    // Look up the event by message ID
-    const sessionEvent = getSessionEventByMessageId(reaction.message.id);
-    if (!sessionEvent) return;
+    const ctx = await getReactionContext(reaction, user);
+    if (!ctx) return;
+    const { config, session, sessionEvent } = ctx;
 
     // Don't trigger if already triggered
     if (sessionEvent.triggered) return;
 
-    // Trigger the event!
     triggerSessionEvent(session.id, sessionEvent.event_id, user.id);
-
     console.log(`[Bot] Event triggered: "${sessionEvent.event_text}" by ${user.tag}`);
 
-    // Edit the original message to show it's been called
     try {
-      await reaction.message.edit(`✅ ~~${sessionEvent.event_text}~~`);
+      await reaction.message.edit({ content: `✅ ~~${sessionEvent.event_text}~~`, allowedMentions: NO_MENTIONS });
     } catch (err) {
       console.warn('[Bot] Could not edit event message:', err.message);
     }
@@ -98,7 +38,6 @@ module.exports = {
       const markedCells = [...player.marked_cells];
       let wasMarked = false;
 
-      // Find the cell(s) with this event
       for (let row = 0; row < 5; row++) {
         for (let col = 0; col < 5; col++) {
           if (board[row][col] === sessionEvent.event_id) {
@@ -116,10 +55,10 @@ module.exports = {
 
       if (wasMarked) {
         updateMarkedCells(session.id, player.user_id, markedCells);
+        assignRole(session.guild_id, player.user_id, 'player');
       }
     }
 
-    // Notify server to emit Socket.io event-triggered event
     await notifyServer(`/api/game/${session.id}/event-triggered`, {
       eventId: sessionEvent.event_id,
       eventText: sessionEvent.event_text,
@@ -127,7 +66,6 @@ module.exports = {
       affectedPlayers,
     });
 
-    // Post notification in the notification channel
     try {
       const notifChannel = await reaction.message.guild.channels.fetch(config.notification_channel_id);
       if (notifChannel) {
@@ -136,6 +74,7 @@ module.exports = {
             description: `🎯 **${sessionEvent.event_text}** has been called!`,
             color: 0x5865F2,
           }],
+          allowedMentions: NO_MENTIONS,
         });
       }
     } catch (err) {

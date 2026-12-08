@@ -2,9 +2,10 @@ import './styles/index.css';
 import './styles/board.css';
 import './styles/animations.css';
 
-import { initDiscordSdk, getUser, getGuildId } from './discord.js';
+import { initDiscordSdk, getUser, getGuildId, getAccessToken } from './discord.js';
 import { connectSocket, joinSession } from './socket.js';
-import { renderBoard, onEventTriggered, onBoardUpdate, highlightBingo, checkForPotentialBingo, addClaimedBingo } from './board.js';
+import { apiFetch, apiJson } from './api.js';
+import { renderBoard, onEventTriggered, onEventUntriggered, onBoardUpdate, highlightBingo, checkForPotentialBingo, addClaimedBingo } from './board.js';
 import { renderScorePanel, updateScore, updateLeaderboard } from './scoring.js';
 import { showNotification, showBingoNotification, showGameOver } from './notifications.js';
 
@@ -21,13 +22,7 @@ async function main() {
     updateLoadingText('Finding active game...');
 
     // Fetch active session
-    let sessionRes;
-    try {
-      sessionRes = await fetch(`/.proxy/api/game/${guildId}/active`);
-    } catch {
-      sessionRes = await fetch(`/api/game/${guildId}/active`);
-    }
-    const sessionData = await sessionRes.json();
+    const sessionData = await apiJson(`/api/game/${guildId}/active`);
 
     if (!sessionData.active) {
       showNoGameScreen(app);
@@ -40,31 +35,12 @@ async function main() {
     updateLoadingText('Loading your board...');
 
     // Fetch player's board
-    let boardRes;
-    try {
-      boardRes = await fetch(`/.proxy/api/game/${session.id}/board/${user.id}`);
-    } catch {
-      boardRes = await fetch(`/api/game/${session.id}/board/${user.id}`);
-    }
-    const boardData = await boardRes.json();
+    const boardData = await apiJson(`/api/game/${session.id}/board/${user.id}`);
 
-    // Register display name with server
-    const displayName = user.global_name || user.username;
+    // Register display name with server (the server takes it from Discord)
     try {
-      await fetch('/.proxy/api/game/register-name', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ guildId, userId: user.id, displayName }),
-      });
-    } catch {
-      try {
-        await fetch('/api/game/register-name', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ guildId, userId: user.id, displayName }),
-        });
-      } catch (e) { /* ignore */ }
-    }
+      await apiFetch('/api/game/register-name', { method: 'POST', body: { guildId } });
+    } catch (e) { /* ignore */ }
 
     // Build the UI
     app.innerHTML = `
@@ -75,8 +51,8 @@ async function main() {
             <span class="session-badge">Session #${session.id}</span>
           </div>
           <div class="header-right">
-            <span class="user-name">${user.global_name || user.username}</span>
-            <img class="user-avatar" src="https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.webp?size=32" alt="" />
+            <span class="user-name" id="user-name"></span>
+            <img class="user-avatar" id="user-avatar" alt="" />
           </div>
         </header>
         <main class="app-main">
@@ -91,6 +67,10 @@ async function main() {
       </div>
     `;
 
+    // Set user-supplied text safely (no HTML)
+    document.getElementById('user-name').textContent = user.global_name || user.username;
+    document.getElementById('user-avatar').src = `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.webp?size=32`;
+
     // Wire up the BINGO button
     const bingoBtn = document.getElementById('bingo-claim-btn');
     bingoBtn.addEventListener('click', () => claimBingo(session.id, user.id, guildId));
@@ -100,12 +80,20 @@ async function main() {
     renderScorePanel();
 
     // Connect Socket.io
-    const socket = connectSocket();
-    joinSession(session.id, user.id);
+    const socket = connectSocket(getAccessToken());
+    joinSession(session.id);
 
     // Listen for real-time events
     socket.on('event-triggered', (data) => {
       onEventTriggered(data.eventId, data.eventText, data.affectedPlayers, user.id);
+    });
+
+    socket.on('event-untriggered', (data) => {
+      onEventUntriggered(data.eventId, data.eventText);
+    });
+
+    socket.on('mark-error', (data) => {
+      showNotification(`❌ ${data.error}`, 'warning');
     });
 
     socket.on('board-update', (data) => {
@@ -147,22 +135,17 @@ async function main() {
     app.innerHTML = `
       <div class="error-screen">
         <h2>😵 Something went wrong</h2>
-        <p>${err.message || 'Failed to initialize the activity.'}</p>
+        <p id="error-message"></p>
         <p class="error-hint">Make sure you're opening this from within Discord.</p>
       </div>
     `;
+    document.getElementById('error-message').textContent = err.message || 'Failed to initialize the activity.';
   }
 }
 
 async function fetchLeaderboard(sessionId, guildId, userId) {
   try {
-    let res;
-    try {
-      res = await fetch(`/.proxy/api/leaderboard/${guildId}/session/${sessionId}`);
-    } catch {
-      res = await fetch(`/api/leaderboard/${guildId}/session/${sessionId}`);
-    }
-    const scores = await res.json();
+    const scores = await apiJson(`/api/leaderboard/${guildId}/session/${sessionId}`);
 
     // Mark current player and use display names from server
     const enhanced = scores.map(s => ({
@@ -215,22 +198,8 @@ async function claimBingo(sessionId, userId, guildId) {
   btn.textContent = '⏳ Claiming...';
 
   try {
-    let res;
-    try {
-      res = await fetch(`/.proxy/api/game/${sessionId}/claim-bingo`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, guildId }),
-      });
-    } catch {
-      res = await fetch(`/api/game/${sessionId}/claim-bingo`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, guildId }),
-      });
-    }
-
-    const data = await res.json();
+    const res = await apiFetch(`/api/game/${sessionId}/claim-bingo`, { method: 'POST', body: {} });
+    const data = await res.json().catch(() => ({ error: `Request failed (${res.status})` }));
 
     if (data.claimed && data.claimed.length > 0) {
       for (const b of data.claimed) {

@@ -1,20 +1,23 @@
-const { SlashCommandBuilder } = require('discord.js');
+const {
+  SlashCommandBuilder,
+  InteractionContextType, MessageFlags } = require('discord.js');
 const { getGuildConfig, getActiveSession } = require('../../server/db/database');
 
 module.exports = {
   data: new SlashCommandBuilder()
+    .setContexts(InteractionContextType.Guild)
     .setName('bingo')
     .setDescription('Launch the bingo board activity'),
 
   async execute(interaction) {
     const config = getGuildConfig(interaction.guildId);
     if (!config) {
-      return interaction.reply({ content: '❌ Bingo hasn\'t been set up yet. Ask an admin to run `/bingo-setup`!', ephemeral: true });
+      return interaction.reply({ content: '❌ Bingo hasn\'t been set up yet. Ask an admin to run `/bingo-setup`!', flags: MessageFlags.Ephemeral });
     }
 
     const session = getActiveSession(interaction.guildId);
     if (!session) {
-      return interaction.reply({ content: '❌ No bingo game is currently running. A Bingo Leader needs to start one with `/bingo-start`!', ephemeral: true });
+      return interaction.reply({ content: '❌ No bingo game is currently running. A Bingo Leader needs to start one with `/bingo-start`!', flags: MessageFlags.Ephemeral });
     }
 
     // For now, send users to the activity URL

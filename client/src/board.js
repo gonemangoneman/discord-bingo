@@ -1,4 +1,5 @@
 import { showNotification } from './notifications.js';
+import { emitMarkCell } from './socket.js';
 
 let boardState = null;
 let autoMark = true;
@@ -54,6 +55,11 @@ export function renderBoard(boardData, isAutoMark) {
         }
       }
 
+      // Manual mode: tap a called square to mark it
+      if (!cell.isFree) {
+        el.addEventListener('click', () => onCellClick(row, col));
+      }
+
       // Stagger animation
       el.style.animationDelay = `${(row * 5 + col) * 40}ms`;
 
@@ -80,6 +86,41 @@ export function renderBoard(boardData, isAutoMark) {
   setTimeout(() => updateBingoButtonState(), 0);
 }
 
+function isMarked(row, col) {
+  return boardState.markedCells.some(([r, c]) => r === row && c === col);
+}
+
+function onCellClick(row, col) {
+  if (!boardState || autoMark) return;
+  const cell = boardState.cells[row][col];
+  if (!cell.triggered) {
+    showNotification('That one hasn\'t been called yet!', 'warning');
+    return;
+  }
+  if (isMarked(row, col)) return;
+  emitMarkCell(row, col); // the server answers with a board-update
+}
+
+/**
+ * Update the board when an event is un-called (leader removed the reaction).
+ */
+export function onEventUntriggered(eventId, eventText) {
+  if (!boardState) return;
+  for (let row = 0; row < 5; row++) {
+    for (let col = 0; col < 5; col++) {
+      const cell = boardState.cells[row][col];
+      if (cell.eventId === eventId) {
+        cell.triggered = false;
+        boardState.markedCells = boardState.markedCells.filter(([r, c]) => !(r === row && c === col));
+        const el = document.getElementById(`cell-${row}-${col}`);
+        if (el) el.classList.remove('marked', 'called', 'just-marked');
+      }
+    }
+  }
+  showNotification(`↩️ Call undone: ${eventText}`, 'info');
+  updateBingoButtonState();
+}
+
 /**
  * Update the board when an event is triggered.
  */
@@ -96,7 +137,7 @@ export function onEventTriggered(eventId, eventText, affectedPlayers, userId) {
 
         if (autoMark) {
           // Auto-mark: triggered = marked, always
-          boardState.markedCells.push([row, col]);
+          if (!isMarked(row, col)) boardState.markedCells.push([row, col]);
           if (el) {
             el.classList.add('marked', 'just-marked');
             el.classList.remove('called');
@@ -129,6 +170,7 @@ export function onBoardUpdate(userId, markedCells) {
   for (const [row, col] of markedCells) {
     const el = document.getElementById(`cell-${row}-${col}`);
     if (el && !el.classList.contains('marked')) {
+      el.classList.remove('called');
       el.classList.add('marked', 'just-marked');
       setTimeout(() => el.classList.remove('just-marked'), 600);
     }

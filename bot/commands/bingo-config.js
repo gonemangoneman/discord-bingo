@@ -1,8 +1,11 @@
-const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
+const {
+  SlashCommandBuilder,
+  InteractionContextType, MessageFlags, PermissionFlagsBits } = require('discord.js');
 const { getGuildConfig, updateAutoMark } = require('../../server/db/database');
 
 module.exports = {
   data: new SlashCommandBuilder()
+    .setContexts(InteractionContextType.Guild)
     .setName('bingo-config')
     .setDescription('Update Stream Bingo settings')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
@@ -16,7 +19,7 @@ module.exports = {
   async execute(interaction) {
     const config = getGuildConfig(interaction.guildId);
     if (!config) {
-      return interaction.reply({ content: '❌ Run `/bingo-setup` first!', ephemeral: true });
+      return interaction.reply({ content: '❌ Run `/bingo-setup` first!', flags: MessageFlags.Ephemeral });
     }
 
     const autoMark = interaction.options.getBoolean('auto-mark');

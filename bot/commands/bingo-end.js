@@ -1,57 +1,47 @@
-const { SlashCommandBuilder } = require('discord.js');
+const {
+  SlashCommandBuilder,
+  InteractionContextType, MessageFlags, PermissionFlagsBits } = require('discord.js');
 const {
   getGuildConfig,
   getActiveSession,
   endGameSession,
   getSessionScores,
   getSessionBingos,
-  getSessionEventMessages,
   updateLeaderboard,
   incrementGamesPlayed,
   getSessionPlayers,
   getLeaderboard,
 } = require('../../server/db/database');
 
-const SERVER_URL = `http://localhost:${process.env.PORT || 3001}`;
-
-async function notifyServer(path, body) {
-  try {
-    await fetch(`${SERVER_URL}${path}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-  } catch (err) {
-    console.warn('[Bot] Could not notify server:', err.message);
-  }
-}
+const { notifyServer } = require('../utils/bridge');
+const { clearChannel } = require('../utils/eventChannel');
 
 module.exports = {
   data: new SlashCommandBuilder()
+    .setContexts(InteractionContextType.Guild)
     .setName('bingo-end')
     .setDescription('End the current bingo game session'),
 
   async execute(interaction) {
     const config = getGuildConfig(interaction.guildId);
     if (!config) {
-      return interaction.reply({ content: '❌ Run `/bingo-setup` first!', ephemeral: true });
+      return interaction.reply({ content: '❌ Run `/bingo-setup` first!', flags: MessageFlags.Ephemeral });
     }
 
     const hasRole = interaction.member.roles.cache.has(config.bingo_leader_role_id)
-      || interaction.member.permissions.has('ManageGuild');
+      || interaction.member.permissions.has(PermissionFlagsBits.ManageGuild);
     if (!hasRole) {
-      return interaction.reply({ content: '❌ You need the Bingo Leader role.', ephemeral: true });
+      return interaction.reply({ content: '❌ You need the Bingo Leader role.', flags: MessageFlags.Ephemeral });
     }
 
     const session = getActiveSession(interaction.guildId);
-    if (!session) {
-      return interaction.reply({ content: '❌ No active game session.', ephemeral: true });
+    // End it before any await, and only if it's still active, so two leaders
+    // ending at once can't both add the scores to the leaderboard
+    if (!session || endGameSession(session.id).changes === 0) {
+      return interaction.reply({ content: '❌ No active game session.', flags: MessageFlags.Ephemeral });
     }
 
     await interaction.deferReply();
-
-    // End the session
-    endGameSession(session.id);
 
     // Calculate final scores and update leaderboard
     const scores = getSessionScores(session.id);
@@ -69,10 +59,7 @@ module.exports = {
     try {
       const eventChannel = await interaction.client.channels.fetch(config.event_channel_id);
       if (eventChannel) {
-        const messages = await eventChannel.messages.fetch({ limit: 100 });
-        if (messages.size > 0) {
-          await eventChannel.bulkDelete(messages, true);
-        }
+        await clearChannel(eventChannel);
       }
     } catch (err) {
       console.warn('[Bot] Could not clean event channel:', err.message);
@@ -89,7 +76,18 @@ module.exports = {
       scoreBoard = scores.map((s, i) => {
         const medal = medals[i] || `${i + 1}.`;
         return `${medal} <@${s.user_id}> — **${Math.round(s.total_points)} pts** (${s.bingo_count} bingo${s.bingo_count !== 1 ? 's' : ''})`;
-      }).join('\n');
+      });
+      // Embed fields hold at most 1024 characters
+      const lines = scoreBoard;
+      scoreBoard = '';
+      for (let i = 0; i < lines.length; i++) {
+        const more = `\n…and ${lines.length - i} more`;
+        if (scoreBoard.length + lines[i].length + 1 + more.length > 1024) {
+          scoreBoard += more;
+          break;
+        }
+        scoreBoard += (scoreBoard ? '\n' : '') + lines[i];
+      }
     } else {
       scoreBoard = '_No bingos were achieved this session._';
     }

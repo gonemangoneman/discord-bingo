@@ -2,17 +2,22 @@ import { io } from 'socket.io-client';
 
 let socket = null;
 
-export function connectSocket() {
+let currentSessionId = null;
+
+export function connectSocket(token) {
   if (socket) return socket;
 
   // In the Discord activity iframe, we need to connect through the proxy
   const url = window.location.origin;
   socket = io(url, {
     transports: ['websocket', 'polling'],
+    auth: { token },
   });
 
   socket.on('connect', () => {
     console.log('[Socket] Connected:', socket.id);
+    // Rooms are lost on reconnect: rejoin the game
+    if (currentSessionId !== null) socket.emit('join-session', { sessionId: currentSessionId });
   });
 
   socket.on('disconnect', () => {
@@ -30,14 +35,15 @@ export function getSocket() {
   return socket;
 }
 
-export function joinSession(sessionId, userId) {
-  if (socket) {
-    socket.emit('join-session', { sessionId, userId });
+export function joinSession(sessionId) {
+  currentSessionId = sessionId;
+  if (socket?.connected) {
+    socket.emit('join-session', { sessionId });
   }
 }
 
-export function emitMarkCell(sessionId, userId, row, col) {
+export function emitMarkCell(row, col) {
   if (socket) {
-    socket.emit('mark-cell', { sessionId, userId, row, col });
+    socket.emit('mark-cell', { row, col });
   }
 }

@@ -1,8 +1,9 @@
-const { SlashCommandBuilder } = require('discord.js');
+const { SlashCommandBuilder, InteractionContextType } = require('discord.js');
 const { getLeaderboard } = require('../../server/db/database');
 
 module.exports = {
   data: new SlashCommandBuilder()
+    .setContexts(InteractionContextType.Guild)
     .setName('bingo-leaderboard')
     .setDescription('View the all-time bingo leaderboard'),
 

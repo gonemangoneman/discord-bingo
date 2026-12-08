@@ -1,7 +1,17 @@
+const { MessageFlags } = require('discord.js');
+
 module.exports = {
   name: 'interactionCreate',
   once: false,
   async execute(interaction) {
+    // Everything here needs a server (config, roles, members)
+    if (!interaction.inGuild()) {
+      if (interaction.isRepliable()) {
+        await interaction.reply({ content: '❌ Stream Bingo only works in a server.', flags: MessageFlags.Ephemeral });
+      }
+      return;
+    }
+
     // Handle slash commands
     if (interaction.isChatInputCommand()) {
       const command = interaction.client.commands.get(interaction.commandName);
@@ -14,7 +24,7 @@ module.exports = {
         await command.execute(interaction);
       } catch (error) {
         console.error(`[Bot] Error executing /${interaction.commandName}:`, error);
-        const reply = { content: '❌ There was an error executing this command.', ephemeral: true };
+        const reply = { content: '❌ There was an error executing this command.', flags: MessageFlags.Ephemeral };
         if (interaction.replied || interaction.deferred) {
           await interaction.followUp(reply);
         } else {
@@ -35,7 +45,7 @@ module.exports = {
             await command.handleSelectMenu(interaction);
           } catch (error) {
             console.error('[Bot] Error handling select menu:', error);
-            const errMsg = { content: '❌ An error occurred.', ephemeral: true };
+            const errMsg = { content: '❌ An error occurred.', flags: MessageFlags.Ephemeral };
             try {
               if (interaction.replied || interaction.deferred) {
                 await interaction.followUp(errMsg);
@@ -59,7 +69,7 @@ module.exports = {
             await command.handleButton(interaction);
           } catch (error) {
             console.error('[Bot] Error handling button:', error);
-            const errMsg = { content: '❌ An error occurred.', ephemeral: true };
+            const errMsg = { content: '❌ An error occurred.', flags: MessageFlags.Ephemeral };
             try {
               if (interaction.replied || interaction.deferred) {
                 await interaction.followUp(errMsg);
@@ -81,7 +91,7 @@ module.exports = {
           await command.handleModalSubmit(interaction);
         } catch (error) {
           console.error('[Bot] Error handling modal submit:', error);
-          const errMsg = { content: '❌ An error occurred.', ephemeral: true };
+          const errMsg = { content: '❌ An error occurred.', flags: MessageFlags.Ephemeral };
           try {
             if (interaction.replied || interaction.deferred) {
               await interaction.followUp(errMsg);

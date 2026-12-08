@@ -17,6 +17,10 @@ function initDatabase() {
   db = new DatabaseSync(DB_PATH);
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA foreign_keys = ON');
+  // The bot and the web server are separate processes sharing this file.
+  // Without a busy timeout, a write that overlaps the other process's write
+  // fails immediately with "database is locked" instead of waiting its turn.
+  db.exec('PRAGMA busy_timeout = 5000');
 
   // Run schema
   const schema = fs.readFileSync(SCHEMA_PATH, 'utf-8');
@@ -90,15 +94,20 @@ function getEventSetById(setId) {
   return db.prepare('SELECT * FROM event_sets WHERE id = ?').get(setId);
 }
 
-/** True if the set is part of a game that hasn't ended yet. */
-function isSetInActiveGame(setId) {
+/** The running game that uses this set, if any. */
+function getActiveSessionForSet(setId) {
   const db = getDatabase();
-  return !!db.prepare(`
-    SELECT 1 FROM session_sets ss
+  return db.prepare(`
+    SELECT gs.* FROM session_sets ss
     JOIN game_sessions gs ON gs.id = ss.session_id
     WHERE ss.set_id = ? AND gs.status = 'active'
     LIMIT 1
   `).get(setId);
+}
+
+/** True if the set is part of a game that hasn't ended yet. */
+function isSetInActiveGame(setId) {
+  return !!getActiveSessionForSet(setId);
 }
 
 /**
@@ -125,15 +134,17 @@ function deleteEventSet(setId) {
 
 // ─── Bingo Events ────────────────────────────────────────────
 
+/** Insert one event. Returns { id, set_id, event_text }; throws on a duplicate. */
 function addBingoEvent(setId, eventText) {
   const db = getDatabase();
-  return db.prepare('INSERT INTO bingo_events (set_id, event_text) VALUES (?, ?)').run(setId, eventText);
+  const result = db.prepare('INSERT INTO bingo_events (set_id, event_text) VALUES (?, ?)').run(setId, eventText);
+  return { id: Number(result.lastInsertRowid), set_id: setId, event_text: eventText };
 }
 
 /**
  * Add many events to a set in one transaction. Duplicates (already in the set,
  * or repeated within the batch) are skipped rather than failing the batch.
- * @returns {{ added: string[], skipped: string[] }}
+ * @returns {{ added: {id, set_id, event_text}[], skipped: string[] }}
  */
 function addBingoEvents(setId, eventTexts) {
   const db = getDatabase();
@@ -144,7 +155,11 @@ function addBingoEvents(setId, eventTexts) {
   try {
     for (const text of eventTexts) {
       const result = insert.run(setId, text);
-      (result.changes > 0 ? added : skipped).push(text);
+      if (result.changes > 0) {
+        added.push({ id: Number(result.lastInsertRowid), set_id: setId, event_text: text });
+      } else {
+        skipped.push(text);
+      }
     }
     db.exec('COMMIT');
   } catch (err) {
@@ -191,12 +206,21 @@ function getEventsForSets(setIds) {
 
 // ─── Game Sessions ───────────────────────────────────────────
 
+/**
+ * Create a game session. Returns null if the guild already has a running game,
+ * checked inside the same write transaction so two starts can't both succeed.
+ */
 function createGameSession(guildId, channelId, setIds) {
   const db = getDatabase();
 
   // node:sqlite doesn't have .transaction() — use manual BEGIN/COMMIT
-  db.exec('BEGIN');
+  db.exec('BEGIN IMMEDIATE');
   try {
+    const existing = db.prepare("SELECT id FROM game_sessions WHERE guild_id = ? AND status = 'active'").get(guildId);
+    if (existing) {
+      db.exec('ROLLBACK');
+      return null;
+    }
     const result = db.prepare('INSERT INTO game_sessions (guild_id, channel_id) VALUES (?, ?)').run(guildId, channelId);
     const sessionId = result.lastInsertRowid;
 
@@ -218,9 +242,15 @@ function getActiveSession(guildId) {
   return db.prepare("SELECT * FROM game_sessions WHERE guild_id = ? AND status = 'active' ORDER BY started_at DESC LIMIT 1").get(guildId);
 }
 
+/** End a session. result.changes is 0 if it had already ended. */
 function endGameSession(sessionId) {
   const db = getDatabase();
-  return db.prepare("UPDATE game_sessions SET status = 'ended', ended_at = CURRENT_TIMESTAMP WHERE id = ?").run(sessionId);
+  return db.prepare("UPDATE game_sessions SET status = 'ended', ended_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'active'").run(sessionId);
+}
+
+function getSession(sessionId) {
+  const db = getDatabase();
+  return db.prepare('SELECT * FROM game_sessions WHERE id = ?').get(sessionId);
 }
 
 function getSessionSets(sessionId) {
@@ -256,6 +286,16 @@ function triggerSessionEvent(sessionId, eventId, triggeredBy) {
     SET triggered = 1, triggered_by = ?, triggered_at = CURRENT_TIMESTAMP
     WHERE session_id = ? AND event_id = ?
   `).run(triggeredBy, sessionId, eventId);
+}
+
+/** Un-call an event (the leader removed their reaction). */
+function untriggerSessionEvent(sessionId, eventId) {
+  const db = getDatabase();
+  return db.prepare(`
+    UPDATE session_event_messages
+    SET triggered = 0, triggered_by = NULL, triggered_at = NULL
+    WHERE session_id = ? AND event_id = ?
+  `).run(sessionId, eventId);
 }
 
 function getTriggeredEvents(sessionId) {
@@ -415,6 +455,9 @@ module.exports = {
   // Bingo events
   addBingoEvent,
   addBingoEvents,
+  getActiveSessionForSet,
+  getSession,
+  untriggerSessionEvent,
   removeBingoEvent,
   getEventsInSet,
   getEventsForSets,

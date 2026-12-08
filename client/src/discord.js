@@ -4,6 +4,7 @@ const DISCORD_CLIENT_ID = import.meta.env.VITE_DISCORD_CLIENT_ID || '';
 
 let discordSdk = null;
 let auth = null;
+let accessToken = null;
 
 export async function initDiscordSdk() {
   console.log('[Discord] Initializing SDK with client ID:', DISCORD_CLIENT_ID);
@@ -56,6 +57,7 @@ export async function initDiscordSdk() {
   }
 
   console.log('[Discord] Got access token, authenticating...');
+  accessToken = data.access_token;
   auth = await discordSdk.commands.authenticate({ access_token: data.access_token });
   console.log('[Discord] Authenticated as:', auth?.user?.username);
 
@@ -76,4 +78,8 @@ export function getChannelId() {
 
 export function getInstanceId() {
   return discordSdk?.instanceId;
+}
+
+export function getAccessToken() {
+  return accessToken;
 }

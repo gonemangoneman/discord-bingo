@@ -1,9 +1,11 @@
 const {
   SlashCommandBuilder,
+  InteractionContextType,
   StringSelectMenuBuilder,
   StringSelectMenuOptionBuilder,
   ActionRowBuilder,
-  EmbedBuilder,
+  MessageFlags,
+  PermissionFlagsBits,
 } = require('discord.js');
 const {
   getGuildConfig,
@@ -11,38 +13,50 @@ const {
   getEventsForSets,
   getActiveSession,
   createGameSession,
-  addSessionEventMessage,
 } = require('../../server/db/database');
+const { ensureRoles } = require('../../server/services/discordRoles');
+const { clearChannel, postEvents } = require('../utils/eventChannel');
+
+// Discord allows at most 25 options in a select menu
+const MAX_SET_OPTIONS = 25;
+
+function isLeader(interaction, config) {
+  return interaction.member.roles.cache.has(config.bingo_leader_role_id)
+    || interaction.member.permissions.has(PermissionFlagsBits.ManageGuild);
+}
 
 module.exports = {
   data: new SlashCommandBuilder()
+    .setContexts(InteractionContextType.Guild)
     .setName('bingo-start')
     .setDescription('Start a new bingo game session'),
 
   async execute(interaction) {
     const config = getGuildConfig(interaction.guildId);
     if (!config) {
-      return interaction.reply({ content: '❌ Run `/bingo-setup` first!', ephemeral: true });
+      return interaction.reply({ content: '❌ Run `/bingo-setup` first!', flags: MessageFlags.Ephemeral });
     }
 
-    // Check bingo leader role
-    const hasRole = interaction.member.roles.cache.has(config.bingo_leader_role_id)
-      || interaction.member.permissions.has('ManageGuild');
-    if (!hasRole) {
-      return interaction.reply({ content: '❌ You need the Bingo Leader role.', ephemeral: true });
+    if (!isLeader(interaction, config)) {
+      return interaction.reply({ content: '❌ You need the Bingo Leader role.', flags: MessageFlags.Ephemeral });
     }
 
     // Check for existing active session
     const activeSession = getActiveSession(interaction.guildId);
     if (activeSession) {
-      return interaction.reply({ content: '❌ A game is already active! Use `/bingo-end` first.', ephemeral: true });
+      return interaction.reply({ content: '❌ A game is already active! Use `/bingo-end` first.', flags: MessageFlags.Ephemeral });
     }
 
-    // Get all event sets
-    const sets = getEventSets(interaction.guildId);
-    if (sets.length === 0) {
-      return interaction.reply({ content: '❌ No event sets found. Create some with `/bingo-set create` first!', ephemeral: true });
+    // Only sets with events are worth picking; the menu holds at most 25
+    const allSets = getEventSets(interaction.guildId).filter(s => s.event_count > 0);
+    if (allSets.length === 0) {
+      return interaction.reply({ content: '❌ No event sets with events found. Create some with `/bingo-set create` and `/bingo-set add` first!', flags: MessageFlags.Ephemeral });
     }
+    const sets = [...allSets].sort((a, b) => b.event_count - a.event_count).slice(0, MAX_SET_OPTIONS)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const truncatedNote = allSets.length > MAX_SET_OPTIONS
+      ? `\n\n⚠️ Discord menus hold 25 options, so only the ${MAX_SET_OPTIONS} largest of your ${allSets.length} sets are shown.`
+      : '';
 
     // Build select menu for set selection
     const selectMenu = new StringSelectMenuBuilder()
@@ -53,7 +67,7 @@ module.exports = {
       .addOptions(
         sets.map(s =>
           new StringSelectMenuOptionBuilder()
-            .setLabel(s.name)
+            .setLabel(s.name.slice(0, 100))
             .setDescription(`${s.event_count} event(s)`)
             .setValue(s.id.toString())
         )
@@ -64,17 +78,23 @@ module.exports = {
     await interaction.reply({
       embeds: [{
         title: '🎯 Start Bingo Game',
-        description: 'Select which event sets to include in this session.\n\nYou can pick multiple sets — they\'ll be merged into one pool.',
+        description: 'Select which event sets to include in this session.\n\nYou can pick multiple sets — they\'ll be merged into one pool.' + truncatedNote,
         color: 0x5865F2,
       }],
       components: [row],
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
   },
 
   // Handle the select menu response
   async handleSelectMenu(interaction) {
     const config = getGuildConfig(interaction.guildId);
+    if (!config || !isLeader(interaction, config)) {
+      return interaction.update({ content: '❌ You need the Bingo Leader role.', embeds: [], components: [] });
+    }
+    if (getActiveSession(interaction.guildId)) {
+      return interaction.update({ content: '❌ A game is already active! Use `/bingo-end` first.', embeds: [], components: [] });
+    }
     const selectedSetIds = interaction.values.map(Number);
 
     // Get events from selected sets
@@ -99,20 +119,32 @@ module.exports = {
       components: [],
     });
 
-    // Create the game session
+    // Create the game session (null if another leader started one meanwhile)
     const sessionId = createGameSession(interaction.guildId, interaction.channelId, selectedSetIds);
+    if (!sessionId) {
+      return interaction.editReply({
+        embeds: [{ title: '❌ A game is already active', description: 'Someone else just started one. Use `/bingo-end` first.', color: 0xED4245 }],
+        components: [],
+      });
+    }
+
+    // Make sure the Bingo Player / Bingo Winner roles exist before anyone plays
+    let roleWarning = '';
+    try {
+      await ensureRoles(interaction.guildId);
+    } catch (err) {
+      console.warn('[Roles] Could not set up roles:', err.message);
+      roleWarning = '\n\n⚠️ Could not create the **Bingo Player** / **Bingo Winner** roles. Give the bot the **Manage Roles** permission.';
+    }
 
     // Clear the event channel and post events
     let eventPostError = null;
     try {
       const eventChannel = await interaction.client.channels.fetch(config.event_channel_id);
       if (eventChannel) {
-        // Try to bulk delete old messages
+        // Clear out everything from earlier games
         try {
-          const oldMessages = await eventChannel.messages.fetch({ limit: 100 });
-          if (oldMessages.size > 0) {
-            await eventChannel.bulkDelete(oldMessages, true);
-          }
+          await clearChannel(eventChannel);
         } catch (err) {
           console.warn('[Bot] Could not clear event channel:', err.message);
         }
@@ -143,10 +175,7 @@ module.exports = {
           });
 
           // Post each event as its own message (for reaction triggering)
-          for (const event of setEvents) {
-            const msg = await eventChannel.send(`⬜ ${event.event_text}`);
-            addSessionEventMessage(sessionId, event.id, msg.id);
-          }
+          await postEvents(eventChannel, sessionId, setEvents);
         }
       }
     } catch (err) {
@@ -180,12 +209,12 @@ module.exports = {
     // Update the original ephemeral message
     const description = eventPostError
       ? `Session **#${sessionId}** created but:\n\n${eventPostError}`
-      : `Session **#${sessionId}** is live with **${events.length}** events.\n\nReact to events in <#${config.event_channel_id}> to trigger them!`;
+      : `Session **#${sessionId}** is live with **${events.length}** events.\n\nReact to events in <#${config.event_channel_id}> to trigger them! Remove your reaction to undo a call.`;
 
     await interaction.editReply({
       embeds: [{
         title: eventPostError ? '⚠️ Game Started (with issues)' : '✅ Game Started!',
-        description,
+        description: description + roleWarning,
         color: eventPostError ? 0xFEE75C : 0x57F287,
       }],
       components: [],

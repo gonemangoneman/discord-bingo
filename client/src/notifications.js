@@ -17,7 +17,7 @@ export function showNotification(message, type = 'info') {
   toast.className = `toast toast-${type}`;
   toast.innerHTML = `
     <span class="toast-icon">${getIcon(type)}</span>
-    <span class="toast-message">${message}</span>
+    <span class="toast-message">${escapeHtml(message)}</span>
   `;
 
   container.appendChild(toast);
@@ -71,7 +71,7 @@ export function showGameOver(scores) {
           ? scores.map((s, i) => {
               const medals = ['🥇', '🥈', '🥉'];
               const medal = medals[i] || `${i + 1}.`;
-              return `<div class="game-over-entry">${medal} ${s.display_name || s.user_id || 'Unknown'} — <strong>${Math.round(s.total_points)} pts</strong></div>`;
+              return `<div class="game-over-entry">${medal} ${escapeHtml(s.display_name || s.user_id || 'Unknown')} — <strong>${Math.round(Number(s.total_points) || 0)} pts</strong></div>`;
             }).join('')
           : '<p>No bingos were achieved!</p>'
         }
@@ -137,4 +137,10 @@ function launchConfetti() {
   }
 
   animate();
+}
+
+function escapeHtml(str) {
+  const div = document.createElement('div');
+  div.textContent = String(str ?? '');
+  return div.innerHTML;
 }

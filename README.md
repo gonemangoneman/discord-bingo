@@ -60,14 +60,20 @@ npm install
 
 Use this URL (replace `YOUR_CLIENT_ID`):
 ```
-https://discord.com/api/oauth2/authorize?client_id=YOUR_CLIENT_ID&permissions=2147534912&scope=bot%20applications.commands
+https://discord.com/api/oauth2/authorize?client_id=YOUR_CLIENT_ID&permissions=2416045120&scope=bot%20applications.commands
 ```
 
 Permissions needed:
-- Read Messages, Send Messages
+- View Channels, Send Messages, Embed Links
 - Manage Messages (for event channel cleanup)
 - Add Reactions, Read Message History
-- Use Embedded Activities
+- Manage Roles (creates and hands out the **Bingo Player** / **Bingo Winner** roles)
+- Use Application Commands
+
+Already invited with the old link? Give the bot's role **Manage Roles**, **Manage Messages** and
+**Read Message History** in Server Settings → Roles instead of re-inviting. The bot can only assign
+roles below its own, so keep its role above **Bingo Player** and **Bingo Winner** (new roles it
+creates are placed correctly automatically).
 
 ### 5. Register Slash Commands
 
@@ -113,9 +119,19 @@ Copy the tunnel URL and paste it into your Discord Developer Portal **Activities
 3. **Bingo Leader** starts a game with `/bingo-start`, picking which sets to use
 4. **Players** use `/bingo` to launch the activity and get their board
 5. During the stream, the **Bingo Leader** reacts to events in the event channel when they happen
-6. Boards update in real-time for all players
+   (removing the last reaction undoes the call; bingos already claimed are kept)
+6. Boards update in real-time for all players. With auto-mark off, players tap called squares to mark them
 7. First to get 5-in-a-row gets the most points!
 8. **Bingo Leader** ends the game with `/bingo-end`
+
+## Roles
+
+The bot creates two roles (or reuses existing ones with the same name):
+
+- **Bingo Player** — given to anyone who gets at least one square marked
+- **Bingo Winner** — given to anyone who claims a bingo
+
+Roles are never removed automatically.
 
 ## Scoring
 

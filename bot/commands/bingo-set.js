@@ -1,10 +1,12 @@
 const {
   SlashCommandBuilder,
+  InteractionContextType,
   PermissionFlagsBits,
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
   ActionRowBuilder,
+  MessageFlags,
 } = require('discord.js');
 const {
   getGuildConfig,
@@ -17,10 +19,31 @@ const {
   addBingoEvents,
   removeBingoEvent,
   getEventsInSet,
+  getActiveSessionForSet,
 } = require('../../server/db/database');
+const { postEvents } = require('../utils/eventChannel');
 
 const BULK_ADD_PREFIX = 'bingo-set-bulk-add:';
 const EVENT_MAX_LENGTH = 100;
+const SET_NAME_MAX_LENGTH = 50;
+
+/**
+ * If the set is in the game that's running now, post newly added events to
+ * the event channel so the leader can call them. Returns a note for the reply.
+ */
+async function postToActiveGame(client, guildId, setId, events) {
+  const session = getActiveSessionForSet(setId);
+  if (!session || events.length === 0) return '';
+  const config = getGuildConfig(guildId);
+  try {
+    const channel = await client.channels.fetch(config.event_channel_id);
+    await postEvents(channel, session.id, events);
+    return `\n\n📌 Posted to <#${config.event_channel_id}> for the running game.`;
+  } catch (err) {
+    console.warn('[Bot] Could not post new events to the event channel:', err.message);
+    return `\n\n⚠️ A game is running but the new event(s) couldn't be posted to <#${config.event_channel_id}>, so they can't be called this game.`;
+  }
+}
 
 function hasBingoPermission(interaction, config) {
   return interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)
@@ -42,18 +65,19 @@ function formatList(texts, limit = 1000) {
 
 module.exports = {
   data: new SlashCommandBuilder()
+    .setContexts(InteractionContextType.Guild)
     .setName('bingo-set')
     .setDescription('Manage bingo event sets')
     .addSubcommand(sub =>
       sub.setName('create')
         .setDescription('Create a new event set')
-        .addStringOption(opt => opt.setName('name').setDescription('Set name (e.g. "Minecraft")').setRequired(true))
+        .addStringOption(opt => opt.setName('name').setDescription('Set name (e.g. "Minecraft")').setRequired(true).setMaxLength(SET_NAME_MAX_LENGTH))
     )
     .addSubcommand(sub =>
       sub.setName('add')
         .setDescription('Add an event to a set (leave "event" empty to paste many, one per line)')
         .addStringOption(opt => opt.setName('set').setDescription('Set name').setRequired(true).setAutocomplete(true))
-        .addStringOption(opt => opt.setName('event').setDescription('Event text — leave empty to add several at once, one per line').setRequired(false))
+        .addStringOption(opt => opt.setName('event').setDescription('Event text — leave empty to add several at once, one per line').setRequired(false).setMaxLength(EVENT_MAX_LENGTH))
     )
     .addSubcommand(sub =>
       sub.setName('remove')
@@ -103,22 +127,22 @@ module.exports = {
     // Check permissions: must have Manage Guild or the bingo leader role
     const config = getGuildConfig(guildId);
     if (!config) {
-      return interaction.reply({ content: '❌ Run `/bingo-setup` first!', ephemeral: true });
+      return interaction.reply({ content: '❌ Run `/bingo-setup` first!', flags: MessageFlags.Ephemeral });
     }
 
     if (!hasBingoPermission(interaction, config)) {
-      return interaction.reply({ content: '❌ You need the Bingo Leader role or Manage Server permission.', ephemeral: true });
+      return interaction.reply({ content: '❌ You need the Bingo Leader role or Manage Server permission.', flags: MessageFlags.Ephemeral });
     }
 
     switch (sub) {
       case 'create': {
         const name = interaction.options.getString('name').trim();
-        if (!name) {
-          return interaction.reply({ content: '❌ Set name cannot be empty.', ephemeral: true });
+        if (!name || name.length > SET_NAME_MAX_LENGTH) {
+          return interaction.reply({ content: `❌ Set name must be 1–${SET_NAME_MAX_LENGTH} characters.`, flags: MessageFlags.Ephemeral });
         }
         const existing = getEventSet(guildId, name);
         if (existing) {
-          return interaction.reply({ content: `❌ Set **${name}** already exists.`, ephemeral: true });
+          return interaction.reply({ content: `❌ Set **${name}** already exists.`, flags: MessageFlags.Ephemeral });
         }
         createEventSet(guildId, name);
         await interaction.reply({
@@ -136,7 +160,7 @@ module.exports = {
         const eventText = interaction.options.getString('event')?.trim();
         const set = getEventSet(guildId, setName);
         if (!set) {
-          return interaction.reply({ content: `❌ Set **${setName}** not found.`, ephemeral: true });
+          return interaction.reply({ content: `❌ Set **${setName}** not found.`, flags: MessageFlags.Ephemeral });
         }
 
         // No event given: open a multi-line form so several can be pasted at once
@@ -155,23 +179,31 @@ module.exports = {
           return interaction.showModal(modal);
         }
 
+        if (eventText.length > EVENT_MAX_LENGTH) {
+          return interaction.reply({ content: `❌ Events can be at most ${EVENT_MAX_LENGTH} characters.`, flags: MessageFlags.Ephemeral });
+        }
+
+        let added;
         try {
-          addBingoEvent(set.id, eventText);
-          const count = getEventsInSet(set.id).length;
-          await interaction.reply({
-            embeds: [{
-              title: '✅ Event Added',
-              description: `Added to **${setName}**: "${eventText}"`,
-              color: 0x57F287,
-              footer: { text: `${setName} now has ${count} event(s)` },
-            }],
-          });
+          added = addBingoEvent(set.id, eventText);
         } catch (err) {
           if (err.message?.includes('UNIQUE constraint')) {
-            return interaction.reply({ content: `❌ That event already exists in **${setName}**.`, ephemeral: true });
+            return interaction.reply({ content: `❌ That event already exists in **${setName}**.`, flags: MessageFlags.Ephemeral });
           }
           throw err;
         }
+        await interaction.deferReply();
+        const note = await postToActiveGame(interaction.client, guildId, set.id, [added]);
+        const count = getEventsInSet(set.id).length;
+        await interaction.editReply({
+          embeds: [{
+            title: '✅ Event Added',
+            description: `Added to **${setName}**: "${eventText}"${note}`,
+            color: 0x57F287,
+            footer: { text: `${setName} now has ${count} event(s)` },
+          }],
+          allowedMentions: { parse: [] },
+        });
         break;
       }
 
@@ -180,14 +212,14 @@ module.exports = {
         const eventText = interaction.options.getString('event');
         const set = getEventSet(guildId, setName);
         if (!set) {
-          return interaction.reply({ content: `❌ Set **${setName}** not found.`, ephemeral: true });
+          return interaction.reply({ content: `❌ Set **${setName}** not found.`, flags: MessageFlags.Ephemeral });
         }
         const result = removeBingoEvent(set.id, eventText);
         if (result.inActiveGame) {
-          return interaction.reply({ content: `❌ **${setName}** is in the game that's running now. Run \`/bingo-end\` first, then remove the event.`, ephemeral: true });
+          return interaction.reply({ content: `❌ **${setName}** is in the game that's running now. Run \`/bingo-end\` first, then remove the event.`, flags: MessageFlags.Ephemeral });
         }
         if (result.changes === 0) {
-          return interaction.reply({ content: `❌ Event not found in **${setName}**.`, ephemeral: true });
+          return interaction.reply({ content: `❌ Event not found in **${setName}**.`, flags: MessageFlags.Ephemeral });
         }
         await interaction.reply({
           embeds: [{
@@ -205,7 +237,7 @@ module.exports = {
           // List events in a specific set
           const set = getEventSet(guildId, setName);
           if (!set) {
-            return interaction.reply({ content: `❌ Set **${setName}** not found.`, ephemeral: true });
+            return interaction.reply({ content: `❌ Set **${setName}** not found.`, flags: MessageFlags.Ephemeral });
           }
           const events = getEventsInSet(set.id);
           if (events.length === 0) {
@@ -253,12 +285,12 @@ module.exports = {
         const name = interaction.options.getString('name');
         const set = getEventSet(guildId, name);
         if (!set) {
-          return interaction.reply({ content: `❌ Set **${name}** not found.`, ephemeral: true });
+          return interaction.reply({ content: `❌ Set **${name}** not found.`, flags: MessageFlags.Ephemeral });
         }
         const events = getEventsInSet(set.id);
         const result = deleteEventSet(set.id);
         if (result.inActiveGame) {
-          return interaction.reply({ content: `❌ **${name}** is in the game that's running now. Run \`/bingo-end\` first, then delete the set.`, ephemeral: true });
+          return interaction.reply({ content: `❌ **${name}** is in the game that's running now. Run \`/bingo-end\` first, then delete the set.`, flags: MessageFlags.Ephemeral });
         }
         await interaction.reply({
           embeds: [{
@@ -279,13 +311,13 @@ module.exports = {
     const guildId = interaction.guildId;
     const config = getGuildConfig(guildId);
     if (!config || !hasBingoPermission(interaction, config)) {
-      return interaction.reply({ content: '❌ You need the Bingo Leader role or Manage Server permission.', ephemeral: true });
+      return interaction.reply({ content: '❌ You need the Bingo Leader role or Manage Server permission.', flags: MessageFlags.Ephemeral });
     }
 
     const setId = Number(interaction.customId.slice(BULK_ADD_PREFIX.length));
     const set = getEventSetById(setId);
     if (!set || set.guild_id !== guildId) {
-      return interaction.reply({ content: '❌ That event set no longer exists.', ephemeral: true });
+      return interaction.reply({ content: '❌ That event set no longer exists.', flags: MessageFlags.Ephemeral });
     }
 
     const lines = interaction.fields.getTextInputValue('events')
@@ -300,22 +332,25 @@ module.exports = {
         content: tooLong.length
           ? `❌ Nothing added — every line was over ${EVENT_MAX_LENGTH} characters.`
           : '❌ Nothing added — the list was empty.',
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
     const { added, skipped } = addBingoEvents(set.id, candidates);
+    await interaction.deferReply();
+    const note = await postToActiveGame(interaction.client, guildId, set.id, added);
     const count = getEventsInSet(set.id).length;
 
     const fields = [];
-    if (added.length) fields.push({ name: `Added (${added.length})`, value: formatList(added) });
+    if (added.length) fields.push({ name: `Added (${added.length})`, value: formatList(added.map(e => e.event_text)) });
     if (skipped.length) fields.push({ name: `Already in set — skipped (${skipped.length})`, value: formatList(skipped) });
     if (tooLong.length) fields.push({ name: `Over ${EVENT_MAX_LENGTH} chars — skipped (${tooLong.length})`, value: formatList(tooLong) });
 
-    await interaction.reply({
+    await interaction.editReply({
+      allowedMentions: { parse: [] },
       embeds: [{
         title: added.length ? `✅ ${added.length} Event(s) Added` : 'ℹ️ No New Events',
-        description: `Set: **${set.name}**`,
+        description: `Set: **${set.name}**${note}`,
         color: added.length ? 0x57F287 : 0xFEE75C,
         fields,
         footer: { text: `${set.name} now has ${count} event(s)` },

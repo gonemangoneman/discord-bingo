@@ -59,6 +59,7 @@
 .bingo-cell.called {
   background: rgba(78, 205, 196, 0.12);
   border-color: rgba(78, 205, 196, 0.4);
+  cursor: pointer;
 }
 
 /* Marked */

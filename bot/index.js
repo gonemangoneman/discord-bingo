@@ -42,13 +42,23 @@ const eventFiles = fs.readdirSync(eventsPath).filter(f => f.endsWith('.js'));
 
 for (const file of eventFiles) {
   const event = require(path.join(eventsPath, file));
+  // Catch errors per event so one failed Discord call can't take the bot down
+  const handler = (...args) => Promise.resolve()
+    .then(() => event.execute(...args))
+    .catch(err => console.error(`[Bot] Error in ${event.name} handler:`, err));
   if (event.once) {
-    client.once(event.name, (...args) => event.execute(...args));
+    client.once(event.name, handler);
   } else {
-    client.on(event.name, (...args) => event.execute(...args));
+    client.on(event.name, handler);
   }
   console.log(`[Bot] Loaded event: ${event.name}`);
 }
 
-// Login
-client.login(process.env.DISCORD_BOT_TOKEN);
+client.on('error', err => console.error('[Bot] Client error:', err));
+process.on('unhandledRejection', err => console.error('[Bot] Unhandled promise rejection:', err));
+
+// Login (exit on failure so start.js restarts us)
+client.login(process.env.DISCORD_BOT_TOKEN).catch(err => {
+  console.error('[Bot] Login failed:', err.message);
+  process.exit(1);
+});

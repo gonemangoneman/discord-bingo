@@ -1,8 +1,12 @@
-const { SlashCommandBuilder, PermissionFlagsBits, ChannelType } = require('discord.js');
+const {
+  SlashCommandBuilder,
+  InteractionContextType, PermissionFlagsBits, ChannelType } = require('discord.js');
 const { upsertGuildConfig, createEventSet, getEventSet } = require('../../server/db/database');
+const { ensureRoles } = require('../../server/services/discordRoles');
 
 module.exports = {
   data: new SlashCommandBuilder()
+    .setContexts(InteractionContextType.Guild)
     .setName('bingo-setup')
     .setDescription('Configure Stream Bingo for this server')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
@@ -46,7 +50,19 @@ module.exports = {
       createEventSet(interaction.guildId, 'General');
     }
 
-    await interaction.reply({
+    // Create the Bingo Player / Bingo Winner roles
+    await interaction.deferReply();
+    let rolesValue;
+    try {
+      const roles = await ensureRoles(interaction.guildId);
+      rolesValue = `<@&${roles.player}> on first marked square\n<@&${roles.winner}> on first bingo`;
+    } catch (err) {
+      console.warn('[Roles] Could not set up roles:', err.message);
+      rolesValue = '⚠️ Could not create roles — give the bot **Manage Roles**, then run this again.';
+    }
+
+    await interaction.editReply({
+      allowedMentions: { parse: [] },
       embeds: [{
         title: '✅ Stream Bingo Configured!',
         color: 0x57F287,
@@ -55,12 +71,12 @@ module.exports = {
           { name: '🔔 Notification Channel', value: `${notificationChannel}`, inline: true },
           { name: '👑 Bingo Leader Role', value: `${bingoLeaderRole}`, inline: true },
           { name: '🎯 Auto-Mark', value: 'Enabled (default)', inline: true },
+          { name: '🏷️ Roles', value: rolesValue },
         ],
         description: 'Use `/bingo-set create <name>` to create event sets, then `/bingo-set add <set> <event>` to add events.\n\nA **General** set has been created for you to get started!',
         footer: { text: 'Stream Bingo Bot' },
         timestamp: new Date().toISOString(),
       }],
-      ephemeral: false,
     });
   },
 };
