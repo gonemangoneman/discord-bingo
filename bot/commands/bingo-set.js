@@ -1,14 +1,44 @@
-const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
+const {
+  SlashCommandBuilder,
+  PermissionFlagsBits,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  ActionRowBuilder,
+} = require('discord.js');
 const {
   getGuildConfig,
   createEventSet,
   getEventSets,
   getEventSet,
+  getEventSetById,
   deleteEventSet,
   addBingoEvent,
+  addBingoEvents,
   removeBingoEvent,
   getEventsInSet,
 } = require('../../server/db/database');
+
+const BULK_ADD_PREFIX = 'bingo-set-bulk-add:';
+const EVENT_MAX_LENGTH = 100;
+
+function hasBingoPermission(interaction, config) {
+  return interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)
+    || interaction.member.roles.cache.has(config.bingo_leader_role_id);
+}
+
+/** Wrap a list of event texts into lines that fit an embed field (1024 chars). */
+function formatList(texts, limit = 1000) {
+  let out = '';
+  for (let i = 0; i < texts.length; i++) {
+    const line = `• ${texts[i]}\n`;
+    if (out.length + line.length > limit) {
+      return out + `…and ${texts.length - i} more`;
+    }
+    out += line;
+  }
+  return out.trimEnd();
+}
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -21,9 +51,9 @@ module.exports = {
     )
     .addSubcommand(sub =>
       sub.setName('add')
-        .setDescription('Add an event to a set')
+        .setDescription('Add an event to a set (leave "event" empty to paste many, one per line)')
         .addStringOption(opt => opt.setName('set').setDescription('Set name').setRequired(true).setAutocomplete(true))
-        .addStringOption(opt => opt.setName('event').setDescription('Event text for the bingo space').setRequired(true))
+        .addStringOption(opt => opt.setName('event').setDescription('Event text — leave empty to add several at once, one per line').setRequired(false))
     )
     .addSubcommand(sub =>
       sub.setName('remove')
@@ -76,10 +106,7 @@ module.exports = {
       return interaction.reply({ content: '❌ Run `/bingo-setup` first!', ephemeral: true });
     }
 
-    const hasPermission = interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)
-      || interaction.member.roles.cache.has(config.bingo_leader_role_id);
-
-    if (!hasPermission) {
+    if (!hasBingoPermission(interaction, config)) {
       return interaction.reply({ content: '❌ You need the Bingo Leader role or Manage Server permission.', ephemeral: true });
     }
 
@@ -106,11 +133,28 @@ module.exports = {
 
       case 'add': {
         const setName = interaction.options.getString('set');
-        const eventText = interaction.options.getString('event').trim();
+        const eventText = interaction.options.getString('event')?.trim();
         const set = getEventSet(guildId, setName);
         if (!set) {
           return interaction.reply({ content: `❌ Set **${setName}** not found.`, ephemeral: true });
         }
+
+        // No event given: open a multi-line form so several can be pasted at once
+        if (!eventText) {
+          const input = new TextInputBuilder()
+            .setCustomId('events')
+            .setLabel('Events — one per line')
+            .setStyle(TextInputStyle.Paragraph)
+            .setPlaceholder('Streamer dies to fall damage\nChat spams F\nSomeone gets raided')
+            .setRequired(true)
+            .setMaxLength(4000);
+          const modal = new ModalBuilder()
+            .setCustomId(`${BULK_ADD_PREFIX}${set.id}`)
+            .setTitle(`Add events to ${set.name}`.slice(0, 45))
+            .addComponents(new ActionRowBuilder().addComponents(input));
+          return interaction.showModal(modal);
+        }
+
         try {
           addBingoEvent(set.id, eventText);
           const count = getEventsInSet(set.id).length;
@@ -220,5 +264,56 @@ module.exports = {
         break;
       }
     }
+  },
+
+  BULK_ADD_PREFIX,
+
+  /** Handles the submit of the bulk-add form opened by `/bingo-set add` with no event. */
+  async handleModalSubmit(interaction) {
+    const guildId = interaction.guildId;
+    const config = getGuildConfig(guildId);
+    if (!config || !hasBingoPermission(interaction, config)) {
+      return interaction.reply({ content: '❌ You need the Bingo Leader role or Manage Server permission.', ephemeral: true });
+    }
+
+    const setId = Number(interaction.customId.slice(BULK_ADD_PREFIX.length));
+    const set = getEventSetById(setId);
+    if (!set || set.guild_id !== guildId) {
+      return interaction.reply({ content: '❌ That event set no longer exists.', ephemeral: true });
+    }
+
+    const lines = interaction.fields.getTextInputValue('events')
+      .split(/\r?\n/)
+      .map(l => l.trim())
+      .filter(Boolean);
+    const tooLong = lines.filter(l => l.length > EVENT_MAX_LENGTH);
+    const candidates = lines.filter(l => l.length <= EVENT_MAX_LENGTH);
+
+    if (candidates.length === 0) {
+      return interaction.reply({
+        content: tooLong.length
+          ? `❌ Nothing added — every line was over ${EVENT_MAX_LENGTH} characters.`
+          : '❌ Nothing added — the list was empty.',
+        ephemeral: true,
+      });
+    }
+
+    const { added, skipped } = addBingoEvents(set.id, candidates);
+    const count = getEventsInSet(set.id).length;
+
+    const fields = [];
+    if (added.length) fields.push({ name: `Added (${added.length})`, value: formatList(added) });
+    if (skipped.length) fields.push({ name: `Already in set — skipped (${skipped.length})`, value: formatList(skipped) });
+    if (tooLong.length) fields.push({ name: `Over ${EVENT_MAX_LENGTH} chars — skipped (${tooLong.length})`, value: formatList(tooLong) });
+
+    await interaction.reply({
+      embeds: [{
+        title: added.length ? `✅ ${added.length} Event(s) Added` : 'ℹ️ No New Events',
+        description: `Set: **${set.name}**`,
+        color: added.length ? 0x57F287 : 0xFEE75C,
+        fields,
+        footer: { text: `${set.name} now has ${count} event(s)` },
+      }],
+    });
   },
 };

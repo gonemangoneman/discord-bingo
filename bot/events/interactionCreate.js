@@ -73,6 +73,27 @@ module.exports = {
       return;
     }
 
+    // Handle modal submits (bulk add from /bingo-set add)
+    if (interaction.isModalSubmit()) {
+      const command = interaction.client.commands.get('bingo-set');
+      if (command?.handleModalSubmit && interaction.customId.startsWith(command.BULK_ADD_PREFIX)) {
+        try {
+          await command.handleModalSubmit(interaction);
+        } catch (error) {
+          console.error('[Bot] Error handling modal submit:', error);
+          const errMsg = { content: '❌ An error occurred.', ephemeral: true };
+          try {
+            if (interaction.replied || interaction.deferred) {
+              await interaction.followUp(errMsg);
+            } else {
+              await interaction.reply(errMsg);
+            }
+          } catch (e) { /* ignore follow-up errors */ }
+        }
+      }
+      return;
+    }
+
     // Handle autocomplete
     if (interaction.isAutocomplete()) {
       const command = interaction.client.commands.get(interaction.commandName);

@@ -97,6 +97,7 @@ Copy the tunnel URL and paste it into your Discord Developer Portal **Activities
 | `/bingo-config` | Manage Server | Toggle auto-mark mode |
 | `/bingo-set create <name>` | Bingo Leader | Create an event set |
 | `/bingo-set add <set> <event>` | Bingo Leader | Add event to a set |
+| `/bingo-set add <set>` | Bingo Leader | Leave `event` empty to open a form and paste many events, one per line |
 | `/bingo-set remove <set> <event>` | Bingo Leader | Remove event from a set |
 | `/bingo-set list [set]` | Bingo Leader | List sets or events in a set |
 | `/bingo-set delete <name>` | Bingo Leader | Delete an entire set |

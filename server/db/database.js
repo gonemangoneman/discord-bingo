@@ -102,6 +102,30 @@ function addBingoEvent(setId, eventText) {
   return db.prepare('INSERT INTO bingo_events (set_id, event_text) VALUES (?, ?)').run(setId, eventText);
 }
 
+/**
+ * Add many events to a set in one transaction. Duplicates (already in the set,
+ * or repeated within the batch) are skipped rather than failing the batch.
+ * @returns {{ added: string[], skipped: string[] }}
+ */
+function addBingoEvents(setId, eventTexts) {
+  const db = getDatabase();
+  const insert = db.prepare('INSERT OR IGNORE INTO bingo_events (set_id, event_text) VALUES (?, ?)');
+  const added = [];
+  const skipped = [];
+  db.exec('BEGIN');
+  try {
+    for (const text of eventTexts) {
+      const result = insert.run(setId, text);
+      (result.changes > 0 ? added : skipped).push(text);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  return { added, skipped };
+}
+
 function removeBingoEvent(setId, eventText) {
   const db = getDatabase();
   return db.prepare('DELETE FROM bingo_events WHERE set_id = ? AND event_text = ?').run(setId, eventText);
@@ -344,6 +368,7 @@ module.exports = {
   deleteEventSet,
   // Bingo events
   addBingoEvent,
+  addBingoEvents,
   removeBingoEvent,
   getEventsInSet,
   getEventsForSets,
