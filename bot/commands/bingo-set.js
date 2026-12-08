@@ -183,6 +183,9 @@ module.exports = {
           return interaction.reply({ content: `❌ Set **${setName}** not found.`, ephemeral: true });
         }
         const result = removeBingoEvent(set.id, eventText);
+        if (result.inActiveGame) {
+          return interaction.reply({ content: `❌ **${setName}** is in the game that's running now. Run \`/bingo-end\` first, then remove the event.`, ephemeral: true });
+        }
         if (result.changes === 0) {
           return interaction.reply({ content: `❌ Event not found in **${setName}**.`, ephemeral: true });
         }
@@ -253,7 +256,10 @@ module.exports = {
           return interaction.reply({ content: `❌ Set **${name}** not found.`, ephemeral: true });
         }
         const events = getEventsInSet(set.id);
-        deleteEventSet(set.id);
+        const result = deleteEventSet(set.id);
+        if (result.inActiveGame) {
+          return interaction.reply({ content: `❌ **${name}** is in the game that's running now. Run \`/bingo-end\` first, then delete the set.`, ephemeral: true });
+        }
         await interaction.reply({
           embeds: [{
             title: '🗑️ Event Set Deleted',

@@ -90,9 +90,37 @@ function getEventSetById(setId) {
   return db.prepare('SELECT * FROM event_sets WHERE id = ?').get(setId);
 }
 
+/** True if the set is part of a game that hasn't ended yet. */
+function isSetInActiveGame(setId) {
+  const db = getDatabase();
+  return !!db.prepare(`
+    SELECT 1 FROM session_sets ss
+    JOIN game_sessions gs ON gs.id = ss.session_id
+    WHERE ss.set_id = ? AND gs.status = 'active'
+    LIMIT 1
+  `).get(setId);
+}
+
+/**
+ * Delete a set and its events. Rows left over from ended games that reference
+ * them (session_sets, session_event_messages) have no ON DELETE CASCADE, so
+ * they are cleared first, or the delete fails on a foreign key.
+ * Returns { changes: 0, inActiveGame: true } if a running game uses the set.
+ */
 function deleteEventSet(setId) {
   const db = getDatabase();
-  return db.prepare('DELETE FROM event_sets WHERE id = ?').run(setId);
+  if (isSetInActiveGame(setId)) return { changes: 0, inActiveGame: true };
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM session_event_messages WHERE event_id IN (SELECT id FROM bingo_events WHERE set_id = ?)').run(setId);
+    db.prepare('DELETE FROM session_sets WHERE set_id = ?').run(setId);
+    const result = db.prepare('DELETE FROM event_sets WHERE id = ?').run(setId);
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 // ─── Bingo Events ────────────────────────────────────────────
@@ -126,9 +154,27 @@ function addBingoEvents(setId, eventTexts) {
   return { added, skipped };
 }
 
+/**
+ * Remove one event. Its rows from ended games are cleared first (see
+ * deleteEventSet). Returns { changes: 0, inActiveGame: true } if a running
+ * game uses the set, since removing a square mid-game would break boards.
+ */
 function removeBingoEvent(setId, eventText) {
   const db = getDatabase();
-  return db.prepare('DELETE FROM bingo_events WHERE set_id = ? AND event_text = ?').run(setId, eventText);
+  if (isSetInActiveGame(setId)) return { changes: 0, inActiveGame: true };
+  db.exec('BEGIN');
+  try {
+    db.prepare(`
+      DELETE FROM session_event_messages
+      WHERE event_id IN (SELECT id FROM bingo_events WHERE set_id = ? AND event_text = ?)
+    `).run(setId, eventText);
+    const result = db.prepare('DELETE FROM bingo_events WHERE set_id = ? AND event_text = ?').run(setId, eventText);
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 function getEventsInSet(setId) {
